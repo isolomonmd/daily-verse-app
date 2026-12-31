@@ -76,6 +76,10 @@ li .t{font:500 19px/1.4 "Cormorant Garamond",Georgia,serif;display:-webkit-box;-
 .toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,30px);opacity:0;background:var(--plum);color:var(--bg);padding:10px 18px;border-radius:999px;font-weight:600;transition:.3s;pointer-events:none}
 .toast.on{opacity:1;transform:translate(-50%,0)}
 .note{color:var(--soft);font-size:13px;margin-top:28px}
+.keep{margin-top:28px;padding:18px clamp(16px,5vw,26px);border-radius:22px;background:var(--card);border:1px solid var(--line)}
+.keep h2{font:600 24px/1.1 "Cormorant Garamond",Georgia,serif;color:var(--plum);margin:0 0 6px}
+.keep p{margin:0;color:var(--soft);font-size:14px}
+.keep .msg{margin-top:12px;color:var(--ink);font-weight:600}
 .scene:not(.has){height:68px;background:linear-gradient(135deg,var(--plum),var(--rose))}
 .scene:not(.has) svg{display:none}
 .scene img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none}
@@ -141,6 +145,14 @@ li .t{font:500 19px/1.4 "Cormorant Garamond",Georgia,serif;display:-webkit-box;-
 </div>
 <div id="search" hidden><input type="search" id="q" placeholder="Search by word or book (e.g. peace, Psalm)" aria-label="Search verses"></div>
 <ul id="list"></ul>
+
+<section class="keep" aria-labelledby="keepH">
+  <h2 id="keepH">Keep your verses and photos</h2>
+  <p>Before you reinstall the app or change phones, tap Back up. It puts one file in your phone's Downloads. Afterward, tap Restore and choose that file.</p>
+  <div class="actions"><button class="btn primary" id="backup">Back up</button><button class="btn" id="restore">Restore</button></div>
+  <p class="msg" id="keepMsg" role="status" hidden></p>
+  <input type="file" id="backupFile" hidden aria-label="Choose your backup file">
+</section>
 
 <p class="note">Scripture text from the King James Version (public domain); tap Read in NKJV to see the New King James wording. A new verse appears each day at midnight: 365 well-loved passages, one for every day of the year, with Christmas verses on December 21 to 26.</p>
 </div>
@@ -1320,7 +1332,8 @@ function setTab(t){tab=t;$("tSaved").setAttribute("aria-selected",t==="saved");$
 // streak of consecutive days opened
 let s=store.get("dv_streak",{last:0,count:0});
 if(s.last!==todayN){s.count=(s.last===todayN-1)?s.count+1:1;s.last=todayN;store.set("dv_streak",s)}
-$("streak").innerHTML=`<b>${s.count} day${s.count===1?"":"s"}</b> in a row in the Word`;
+function paintStreak(){$("streak").innerHTML=`<b>${s.count} day${s.count===1?"":"s"}</b> in a row in the Word`}
+paintStreak();
 
 $("date").textContent=fmt(today);
 $("prev").onclick=()=>{offset--;renderDay()};
@@ -1349,6 +1362,40 @@ $("file").onchange=async e=>{
   paintPhoto();e.target.value="";
 };
 renderDay();setTab("saved");
+
+// Backup and restore: one file holding saved verses, own photos and the streak.
+const plural=(n,w)=>n+" "+w+(n===1?"":"s");
+function keepMsg(m){$("keepMsg").textContent=m;$("keepMsg").hidden=false}
+$("backup").onclick=()=>{
+  if(!saved.length&&!photos.length){keepMsg("There are no saved verses or photos of yours here yet, so there is nothing to back up.");return}
+  const d=new Date(),name=`daily-verse-backup-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}.json`;
+  const u=URL.createObjectURL(new Blob([JSON.stringify({app:"daily-verse",version:1,saved,photos,streak:s})],{type:"application/json"}));
+  const a=document.createElement("a");a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
+  keepMsg(`Backing up ${plural(saved.length,"verse")} and ${plural(photos.length,"photo")}. Look in Downloads for ${name}.`);
+};
+$("restore").onclick=()=>$("backupFile").click();
+$("backupFile").onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  let b;try{b=JSON.parse(await f.text())}catch(err){}
+  e.target.value="";
+  if(!b||b.app!=="daily-verse"||!Array.isArray(b.saved)||!Array.isArray(b.photos)){keepMsg("That isn't a Daily Verse backup. Choose the file whose name starts with daily-verse-backup.");return}
+  // Add to what is already here; never remove anything.
+  const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch(err){return false}};
+  const newV=[...new Set(b.saved)].filter(r=>!saved.includes(r)&&V.some(v=>v[0]===r));
+  const newP=[...new Set(b.photos)].filter(p=>typeof p==="string"&&p.startsWith("data:image/")&&!photos.includes(p));
+  let okV=true,okP=true;
+  if(newV.length){const all=[...saved,...newV];okV=put("dv_saved",all);if(okV)saved=all}
+  // Join the two streaks when their days touch or overlap.
+  const o=b.streak;
+  if(o&&Number.isInteger(o.last)&&Number.isInteger(o.count)&&o.count>0&&o.last<=todayN&&o.last>=todayN-s.count){
+    const count=Math.max(s.count,todayN-o.last+o.count);if(count>s.count){s.count=count;store.set("dv_streak",s);paintStreak()}}
+  if(newP.length){const all=[...photos,...newP];okP=put("dv_photos",all);if(okP)photos=all}
+  show(shown,$("dayLabel").textContent);renderList();paintPhoto();
+  if(!okV)keepMsg("There isn't enough room on this phone to restore the backup. Nothing you had was removed.");
+  else if(!okP)keepMsg(`${plural(newV.length,"verse")} restored, but the photos didn't fit with the ones already here. Tap Remove mine near the top, then Restore again.`);
+  else if(!newV.length&&!newP.length)keepMsg("Everything in that backup is already here.");
+  else keepMsg(`Restored ${plural(newV.length,"verse")} and ${plural(newP.length,"photo")}.`);
+};
 
 const THEMES={"prayer": ["Teach Us to Pray: The Lord's Prayer", "Our Father: Coming to God as His Children", "Hallowed Be Thy Name: Worship in Prayer", "Prayers at Christmas: Mary, Zacharias and Simeon", "Thy Kingdom Come, Thy Will Be Done", "Daily Bread: Asking God for Our Needs", "Forgive Us Our Debts: Confession in Prayer", "Lead Us Not into Temptation: Prayer for Protection", "Jesus at Prayer", "Jesus' High Priestly Prayer (John 17)", "Praying in Jesus' Name", "Persistent Prayer", "Prayer and Faith", "Unanswered Prayer and God's Silence", "When God Says No or Wait", "Praying God's Promises", "Gethsemane: Not My Will but Thine", "Prayers from the Cross and the Risen Lord", "Psalms of Praise", "Psalms of Lament: Honest Prayer in Pain", "Psalms of Repentance", "Thanksgiving in Prayer", "Intercession: Standing in the Gap", "Praying for Family and Children", "The Holy Spirit Helps Us Pray", "Praying for Leaders and the Nation", "Praying for the Sick", "Praying for Our Enemies", "Praying for the Lost", "Praying for the Church", "Paul's Prayers for the Churches", "Prayer and Fasting", "Prayer and Spiritual Warfare", "Watching and Praying", "Praying Without Ceasing", "Morning Prayer", "Evening Prayer and Rest", "Secret Prayer: The Prayer Closet", "Praying Together", "Listening to God in Prayer", "Prayer and the Word of God", "Boldness at the Throne of Grace", "Prayer in Anxiety and Fear", "Prayer in Suffering and Grief", "Abraham: The Friend of God in Prayer", "Moses the Intercessor", "Hannah: Prayer from a Broken Heart", "David: Prayers of a Man After God's Heart", "Elijah: Prayer That Availeth Much", "Daniel: Faithful Prayer Under Pressure", "Nehemiah: Prayer and Action", "The Prayers of the Early Church and of Heaven"], "topics": ["Who Jesus Is", "Our Identity in Christ", "The Bible: God's Word", "The Coming of Christ", "New Beginnings", "Gratitude", "God's Holiness", "God's Love", "God's Faithfulness", "God's Sovereignty and Providence", "Trusting God", "The Promises of God", "Faith That Endures", "Fear and Anxiety", "Waiting on God", "Justice and Mercy", "The Cross", "The Resurrection", "Suffering and Trials", "Grief and Comfort", "Hope", "Heaven and Eternal Life", "Grace", "Salvation by Faith", "The Holy Spirit", "The Fruit of the Spirit", "God's Forgiveness", "Forgiving Others", "Repentance", "Growing in Holiness", "Spiritual Warfare", "Temptation and Victory", "Humility", "Obedience", "Love", "Marriage and Family", "Fellowship and the Church", "Loneliness", "Serving Others", "Generosity and Money", "Work and Calling", "Wisdom", "The Power of Words", "Integrity", "Contentment", "Peace", "Joy", "Courage", "Rest in God", "Worship", "Sharing Your Faith", "Christ's Return"]};
 const SER={prayer:{name:"Prayer",dir:"prayer"},topics:{name:"Topics",dir:"topics"}};
